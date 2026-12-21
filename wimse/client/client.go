@@ -2,9 +2,7 @@ package cofide_wimse
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -188,24 +186,14 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 
 	// verify the response
 
-	jwt, err := jose.ParseSigned(resp.Header.Get("workload-identity-token"), []jose.SignatureAlgorithm{jose.ES256})
+	// The WIT must be validated against the trust bundle before anything
+	// in it, including the key in its cnf claim, is relied on
+	wit, err := shared.VerifyWIT(resp.Header.Get("workload-identity-token"), c.JWTSource)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse token: %w", err)
+		return nil, fmt.Errorf("invalid token: %w", err)
 	}
 
-	var payload struct {
-		Sub string `json:"sub"`
-		Cnf struct {
-			Jwk jose.JSONWebKey `json:"jwk"`
-		} `json:"cnf"`
-	}
-	if err := json.Unmarshal(jwt.UnsafePayloadWithoutVerification(), &payload); err != nil {
-		return nil, fmt.Errorf("invalid payload: %w", err)
-	}
-
-	clientEcdsa := payload.Cnf.Jwk.Key.(*ecdsa.PublicKey)
-
-	verifier, err := httpsign.NewP256Verifier(*clientEcdsa, httpsign.NewVerifyConfig().SetKeyID("wimse"), httpsign.Headers())
+	verifier, err := httpsign.NewP256Verifier(*wit.Key, httpsign.NewVerifyConfig().SetKeyID("wimse"), httpsign.Headers())
 	if err != nil {
 		return nil, fmt.Errorf("unable to create verifier: %w", err)
 	}
