@@ -2,9 +2,6 @@ package cofide_wimse_server
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -18,8 +15,6 @@ import (
 	pb "github.com/cofide/minispire/pkg/wimse"
 	"github.com/cofide/wimse-s2s-httpsig-poc/internal/spirehelper"
 	"github.com/cofide/wimse-s2s-httpsig-poc/wimse/shared"
-	"github.com/go-jose/go-jose/v4"
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/yaronf/httpsign"
 )
@@ -69,29 +64,18 @@ func (s *Server) getHttp() *http.Server {
 		s.EnsureSpire()
 		s.WaitReady()
 
-		jwt, err := jose.ParseSigned(r.Header.Get("workload-identity-token"), []jose.SignatureAlgorithm{jose.ES256})
+		// The WIT must be validated against the trust bundle before anything
+		// in it, including the key in its cnf claim, is relied on
+		wit, err := shared.VerifyWIT(r.Header.Get("workload-identity-token"), s.JWTSource)
 		if err != nil {
 			log.Printf("Invalid token: %v\n", err)
 			wimseError(w)
 			return
 		}
 
-		var payload struct {
-			Sub string `json:"sub"`
-			Cnf struct {
-				Jwk jose.JSONWebKey `json:"jwk"`
-			} `json:"cnf"`
-		}
-		if err := json.Unmarshal(jwt.UnsafePayloadWithoutVerification(), &payload); err != nil {
-			log.Printf("Invalid payload: %v\n", err)
-			wimseError(w)
-			return
-		}
+		slog.Info("wit", "wit", r.Header.Get("workload-identity-token"), "sub", wit.Subject)
 
-		slog.Info("wit", "wit", r.Header.Get("workload-identity-token"))
-		clientEcdsa := payload.Cnf.Jwk.Key.(*ecdsa.PublicKey)
-
-		verifier, err := httpsign.NewP256Verifier(*clientEcdsa, httpsign.NewVerifyConfig().SetKeyID("wimse"), httpsign.Headers("@request-target", "Workload-Identity-Token"))
+		verifier, err := httpsign.NewP256Verifier(*wit.Key, httpsign.NewVerifyConfig().SetKeyID("wimse"), httpsign.Headers("@request-target", "Workload-Identity-Token"))
 		if err != nil {
 			log.Printf("Unable to create verifier: %v\n", err)
 			wimseError(w)
@@ -240,23 +224,6 @@ func (w *Server) SetKeepAlivesEnabled(v bool) {
 }
 func (w *Server) Shutdown(ctx context.Context) error {
 	return w.getHttp().Shutdown(ctx)
-}
-
-func (s *Server) GetJWTAuthority(id spiffeid.ID) (crypto.PublicKey, error) {
-	trust, err := s.JWTSource.GetJWTBundleForTrustDomain(id.TrustDomain())
-	if err != nil {
-		return nil, fmt.Errorf("unable to get JWT bundle: %w", err)
-	}
-	keys := []string{}
-	for k := range trust.JWTAuthorities() {
-		keys = append(keys, k)
-	}
-
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("no keys found")
-	}
-
-	return trust.JWTAuthorities()[keys[0]], nil
 }
 
 func (c *Server) GetWITSVID() (*pb.WITSVID, error) {

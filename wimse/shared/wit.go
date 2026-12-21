@@ -101,7 +101,7 @@ func printWIT(header, payload map[string]interface{}) {
 
 func prettyPrint(blob map[string]interface{}) {
 	pretty, _ := json.MarshalIndent(blob, "", "  ")
-	fmt.Printf(string(pretty))
+	fmt.Print(string(pretty))
 }
 
 func validateWITHeader(data map[string]interface{}) error {
